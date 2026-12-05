@@ -87,6 +87,9 @@ flowchart LR
     VER --> STU["Split-Screen Evidence Studio<br/>(Next.js or Streamlit Cloud)"]
     STU --> PUB["Published Pack (v1+)"]
     PUB --> QZ["Student Focus Quiz<br/>& Concept-Gap Analytics"]
+    PUB -.->|"study_pack.published (HMAC)"| N8N["n8n Workflows<br/>Alerts · PDF Sync · Weekly Digest"]
+    QZ -.->|"quiz.submitted (below_threshold)"| N8N
+    N8N -.->|"POST /v1/integrations/n8n/ingest-pdf"| ING
 ```
 
 ### Dual Deployment Topology
@@ -173,8 +176,24 @@ For permanent cloud persistence across container restarts, configure a managed *
 - `STORAGE_BACKEND = "s3"` with `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`
 - `JWT_SECRET_KEY` — Strong random string (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`)
 - `LLM_PROVIDER` (`gemini`, `openai`, or `local_extractive`) and `GOOGLE_API_KEY` / `OPENAI_API_KEY`
+- *(Optional)* `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET`, `N8N_INGEST_TOKEN` for connecting external n8n workflows
 
 </details>
+
+---
+
+## n8n Workflow Automation
+
+Scholium supports bidirectional **n8n** orchestration via signed webhooks and automated course endpoints (see [`infra/n8n/README.md`](infra/n8n/README.md)):
+
+- **Outbound Events (HMAC-SHA256 signed via `X-Scholium-Signature`):**
+  - `study_pack.published` when an instructor publishes or republishes a study pack
+  - `quiz.submitted` with `score_pct`, `below_threshold`, and cited weak question chunks
+  - `scholium.ping` triggered from Course Hub or `POST /v1/integrations/n8n/test-webhook`
+- **Inbound & Scheduled Endpoints (`X-Scholium-Automation-Token`):**
+  - `POST /v1/integrations/n8n/ingest-pdf` — push external PDFs (e.g., Google Drive / Gmail) into course indexing
+  - `GET /v1/integrations/n8n/courses/{course_id}/mastery-digest` — fetch weekly page-grounded concept gaps
+- **Importable Blueprints:** Ready-to-import workflows in [`infra/n8n/workflows/`](infra/n8n/workflows/01_scholium_event_router.json) plus an `n8n` container (`:5678`) in [`infra/docker-compose.yml`](infra/docker-compose.yml).
 
 ---
 
@@ -189,7 +208,7 @@ scholium/
 ├── scholium_cloud/          # Streamlit Cloud runtime bridge, secret bootstrap & service layer
 ├── streamlit_app.py         # Streamlit Community Cloud entrypoint
 ├── docs/                    # Architecture, security model, and deployment documentation
-├── infra/                   # Dockerfiles, docker-compose.yml, and .env.example
+├── infra/                   # Dockerfiles, docker-compose.yml (incl. n8n), workflows/, .env.example
 ├── tests/                   # End-to-end API, security, Streamlit Cloud AppTest, and worker geometry suites
 ├── requirements.txt         # Streamlit Cloud root dependencies
 ├── Makefile                 # Local dev & verification shortcuts

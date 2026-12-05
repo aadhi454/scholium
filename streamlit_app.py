@@ -12,6 +12,7 @@ from scholium_cloud.runtime import (
     bootstrap_secrets_into_env,
     ensure_schema_initialized,
     fetch_pdf_bytes_cached,
+    get_n8n_integration_status,
     get_runtime_diagnostics,
     probe_database_connectivity,
     render_pdf_page_png,
@@ -34,6 +35,7 @@ from scholium_cloud.runtime import (
     svc_register,
     svc_resolve_conflict,
     svc_submit_attempt,
+    svc_trigger_n8n_ping,
     svc_update_question,
     svc_update_section,
     svc_upload_and_ingest_pdf,
@@ -88,6 +90,8 @@ def _init_session() -> None:
         "pdf_target": None,  # {document_id, document_name, s3_key, page_number, section_title, bboxes}
         "quiz_answers": {},
         "quiz_idx": 0,
+        "n8n_override_url": "",
+        "n8n_last_receipt": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -478,6 +482,52 @@ def _view_hub() -> None:
                         st.session_state["view"] = "analytics"
                         st.rerun()
 
+    st.divider()
+    with st.expander("n8n Workflow Automation & Webhooks", expanded=False):
+        n8n_stat = get_n8n_integration_status()
+        status_label = (
+            "Connected via Secrets"
+            if n8n_stat["webhook_configured"]
+            else "Not configured in Secrets"
+        )
+        hmac_label = "Enabled (HMAC-SHA256)" if n8n_stat["webhook_hmac_signing"] else "Unsigned"
+        st.caption(
+            f"Outbound Webhook: `{status_label}` · Signing: `{hmac_label}` · "
+            f"Mastery Alert Threshold: `{n8n_stat['mastery_alert_threshold_pct']}%`"
+        )
+        override_val = st.text_input(
+            "Session n8n Webhook URL Override (optional, e.g. n8n Test/Production URL)",
+            value=st.session_state.get("n8n_override_url", ""),
+            placeholder="https://your-n8n-instance/webhook/scholium-events",
+            key="n8n_url_input",
+        )
+        st.session_state["n8n_override_url"] = override_val.strip()
+        if st.button("Send Test Event to n8n (scholium.ping)", key="n8n_ping_btn"):
+            receipt = run_async(
+                svc_trigger_n8n_ping(
+                    user_email=st.session_state["user"]["email"],
+                    note=f"Ping from course {course['code']}",
+                    webhook_url_override=st.session_state["n8n_override_url"] or None,
+                )
+            )
+            st.session_state["n8n_last_receipt"] = receipt
+            if not receipt.get("configured"):
+                st.warning(
+                    "Provide an n8n Webhook URL above or set `N8N_WEBHOOK_URL` in Streamlit Secrets."
+                )
+            elif receipt.get("delivered"):
+                st.success(
+                    f"Delivered `scholium.ping` to n8n (HTTP {receipt.get('status_code')}, {receipt.get('latency_ms')} ms)."
+                )
+            else:
+                st.error(
+                    f"n8n delivery failed ({receipt.get('error') or 'HTTP ' + str(receipt.get('status_code'))})."
+                )
+        st.caption(
+            "Emits `study_pack.published` on publish and `quiz.submitted` (with page citations) on quiz submit. "
+            "Import workflows from `infra/n8n/workflows/`."
+        )
+
 
 # ------------------------------------------------------------------ View 4: Split-Screen Evidence Studio
 def _view_studio() -> None:
@@ -498,7 +548,13 @@ def _view_studio() -> None:
             use_container_width=True,
         ):
             try:
-                ver = run_async(svc_publish_pack(pack_id=pack_id, user_id=user["id"]))
+                ver = run_async(
+                    svc_publish_pack(
+                        pack_id=pack_id,
+                        user_id=user["id"],
+                        webhook_url_override=st.session_state.get("n8n_override_url") or None,
+                    )
+                )
                 st.success(f"Published Study Pack v{ver} to cohort.")
                 st.rerun()
             except Exception as exc:
@@ -812,7 +868,10 @@ def _view_learn() -> None:
         if n3.button("Submit Quiz", type="primary", use_container_width=True):
             run_async(
                 svc_submit_attempt(
-                    attempt_id=attempt["attempt_id"], student_id=user["id"], answers=ans_dict
+                    attempt_id=attempt["attempt_id"],
+                    student_id=user["id"],
+                    answers=ans_dict,
+                    webhook_url_override=st.session_state.get("n8n_override_url") or None,
                 )
             )
             st.rerun()

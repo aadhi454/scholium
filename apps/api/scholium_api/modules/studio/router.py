@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from scholium_api.adapters.n8n import build_pack_published_payload, emit_n8n_event
 from scholium_api.adapters.queue import enqueue_generate_pack
 from scholium_api.adapters.rate_limit import RateLimiter
 from scholium_api.auth.deps import (
@@ -585,6 +586,18 @@ async def publish_study_pack(
         pack.version = max(1, pack.version)
     await db.commit()
     await db.refresh(pack)
+    await emit_n8n_event(
+        event_type="study_pack.published",
+        payload=build_pack_published_payload(
+            pack_id=pack.id,
+            course_id=pack.course_id,
+            module_name=pack.module_name,
+            title=pack.title,
+            version=pack.version,
+            published_by=user.id,
+            published_at=pack.published_at,
+        ),
+    )
     return StudyPackSummaryResponse(
         id=pack.id,
         course_id=pack.course_id,

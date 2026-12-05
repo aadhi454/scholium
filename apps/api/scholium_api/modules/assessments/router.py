@@ -9,7 +9,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from scholium_api.adapters.n8n import build_quiz_submitted_payload, emit_n8n_event
 from scholium_api.auth.deps import CurrentUser, DbSession, get_course_membership
+from scholium_api.config import get_settings
 from scholium_api.db.models import QuizAttempt, QuizAttemptAnswer, QuizQuestion, StudyPack
 from scholium_api.modules.studio.router import EvidenceChunkDTO, _load_evidence_chunks
 
@@ -336,6 +338,32 @@ async def submit_attempt(
         attempt.submitted_at = datetime.now(UTC)
         await db.commit()
         await db.refresh(attempt)
+
+        weak_qs = [
+            {
+                "question_id": q.id,
+                "position": q.position,
+                "prompt": q.prompt,
+                "cited_chunk_ids": list(q.cited_chunk_ids or []),
+            }
+            for q in questions
+            if q.question_type == "mcq"
+            and ans_map.get(q.id) is not None
+            and ans_map[q.id].is_correct is False
+        ]
+        cfg = get_settings()
+        await emit_n8n_event(
+            event_type="quiz.submitted",
+            payload=build_quiz_submitted_payload(
+                attempt_id=attempt.id,
+                pack_id=attempt.pack_id,
+                student_id=attempt.student_id,
+                score=mcq_score,
+                max_score=mcq_total,
+                threshold_pct=cfg.mastery_alert_threshold_pct,
+                weak_questions=weak_qs,
+            ),
+        )
 
     return await _build_attempt_detail(attempt, questions, db)
 

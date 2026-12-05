@@ -1,0 +1,104 @@
+{
+  "name": "Scholium 02 — External PDF Sync to Scholium Corpus",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "pdf-sync-manual-trigger",
+      "name": "Manual / External File Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SOURCE_PDF_URL || 'https://arxiv.org/pdf/1706.03762.pdf' }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "pdf-sync-download",
+      "name": "Download Source PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst binKey = Object.keys(item.binary || {})[0];\nif (!binKey) {\n  throw new Error('No binary PDF attached to item.');\n}\nconst buf = await this.helpers.getBinaryDataBuffer(0, binKey);\nconst filename = item.binary[binKey].fileName || 'synced_lecture.pdf';\nreturn [{\n  json: {\n    course_id: $env.SCHOLIUM_COURSE_ID || 'REPLACE_WITH_COURSE_ID',\n    module_name: 'n8n External Sync',\n    filename: filename.endsWith('.pdf') ? filename : `${filename}.pdf`,\n    pdf_base64: buf.toString('base64')\n  }\n}];"
+      },
+      "id": "pdf-sync-encode",
+      "name": "Encode PDF Base64",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.SCHOLIUM_API_URL || 'http://api:8000') + '/v1/integrations/n8n/ingest-pdf' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Scholium-Automation-Token",
+              "value": "={{ $env.N8N_INGEST_TOKEN || 'replace-with-token' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "pdf-sync-push",
+      "name": "Queue Scholium PDF Ingest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Manual / External File Trigger": {
+      "main": [
+        [
+          {
+            "node": "Download Source PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Source PDF": {
+      "main": [
+        [
+          {
+            "node": "Encode PDF Base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encode PDF Base64": {
+      "main": [
+        [
+          {
+            "node": "Queue Scholium PDF Ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "scholium-n8n-pdf-sync-v1"
+}

@@ -1,0 +1,196 @@
+{
+  "name": "Scholium 01 — Event Router (Publish, Quiz & Ping)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "scholium-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "scholium-webhook-trigger",
+      "name": "Scholium Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "scholium-events"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "study_pack.published",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pack_published"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "quiz.submitted",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "quiz_submitted"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "scholium-event-switch",
+      "name": "Route Event Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body || {};\nconst data = payload.data || {};\nreturn [{\n  json: {\n    status: 'acknowledged',\n    action: 'cohort_study_pack_announcement',\n    summary: `Study Pack \"${data.title}\" (v${data.version}) published for ${data.module_name}.`,\n    pack_id: data.pack_id,\n    course_id: data.course_id,\n    timestamp: payload.timestamp\n  }\n}];"
+      },
+      "id": "scholium-format-publish",
+      "name": "Format Publish Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 140]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body || {};\nconst data = payload.data || {};\nconst needsRemediation = Boolean(data.below_threshold);\nconst weakCount = Array.isArray(data.weak_questions) ? data.weak_questions.length : 0;\nreturn [{\n  json: {\n    status: 'acknowledged',\n    action: needsRemediation ? 'instructor_mastery_gap_alert' : 'mastery_recorded',\n    score_pct: data.score_pct,\n    threshold_pct: data.threshold_pct,\n    below_threshold: needsRemediation,\n    weak_question_count: weakCount,\n    weak_questions: data.weak_questions || [],\n    summary: needsRemediation\n      ? `Mastery Alert: Student scored ${data.score_pct}% (< ${data.threshold_pct}%). ${weakCount} cited question(s) flagged for review.`\n      : `Quiz completed with ${data.score_pct}% score.`,\n    timestamp: payload.timestamp\n  }\n}];"
+      },
+      "id": "scholium-format-quiz",
+      "name": "Evaluate Mastery Threshold",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body || {};\nreturn [{\n  json: {\n    status: 'ok',\n    action: 'ping_received',\n    event: payload.event || 'scholium.ping',\n    data: payload.data || {},\n    timestamp: payload.timestamp\n  }\n}];"
+      },
+      "id": "scholium-format-ping",
+      "name": "Acknowledge Ping",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 460]
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      },
+      "id": "scholium-respond",
+      "name": "Respond to Scholium",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1000, 300]
+    }
+  ],
+  "connections": {
+    "Scholium Webhook": {
+      "main": [
+        [
+          {
+            "node": "Route Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Event Type": {
+      "main": [
+        [
+          {
+            "node": "Format Publish Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Mastery Threshold",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge Ping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Publish Alert": {
+      "main": [
+        [
+          {
+            "node": "Respond to Scholium",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Mastery Threshold": {
+      "main": [
+        [
+          {
+            "node": "Respond to Scholium",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge Ping": {
+      "main": [
+        [
+          {
+            "node": "Respond to Scholium",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "scholium-n8n-event-router-v1"
+}

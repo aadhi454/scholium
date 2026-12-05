@@ -113,19 +113,15 @@ def _doc_response(doc: Document) -> DocumentItemResponse:
     )
 
 
-@router.post(
-    "/v1/courses/{course_id}/documents",
-    response_model=DocumentUploadAccepted,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def upload_document(
+async def validate_and_queue_pdf(
+    *,
     course_id: str,
-    response: Response,
-    file: Annotated[UploadFile, File(...)],
+    filename: str,
+    data: bytes,
+    module_name: str,
     db: DbSession,
-    _member: Annotated[CourseMembership, Depends(require_course_instructor)],
-    module_name: Annotated[str, Form(max_length=150)] = "General",
-) -> DocumentUploadAccepted:
+) -> tuple[DocumentUploadAccepted, int]:
+    """Validate PDF bytes, deduplicate SHA-256, store object, and queue geometry ingestion."""
     settings = get_settings()
     if not settings.ai_configured:
         raise HTTPException(
@@ -133,11 +129,9 @@ async def upload_document(
             detail=f"AI provider '{settings.llm_provider}' credentials are not configured on the server.",
         )
 
-    safe_name = Path((file.filename or "upload.pdf").replace("\\", "/")).name
+    safe_name = Path((filename or "upload.pdf").replace("\\", "/")).name
     if Path(safe_name).suffix.lower() != ".pdf":
         raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
-
-    data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
     if len(data) > settings.max_upload_mb * 1024 * 1024:
@@ -152,11 +146,13 @@ async def upload_document(
         select(Document).where(Document.course_id == course_id, Document.sha256 == sha256)
     )
     if existing is not None and existing.status in {"ready", "queued", "processing"}:
-        response.status_code = status.HTTP_200_OK
-        return DocumentUploadAccepted(
-            document=_doc_response(existing),
-            duplicate=True,
-            message="Identical PDF already exists in this course; existing index reused.",
+        return (
+            DocumentUploadAccepted(
+                document=_doc_response(existing),
+                duplicate=True,
+                message="Identical PDF already exists in this course; existing index reused.",
+            ),
+            status.HTTP_200_OK,
         )
 
     doc_id = new_uuid()
@@ -198,12 +194,40 @@ async def upload_document(
     await db.refresh(doc)
 
     await enqueue_ingest_pdf(doc_id, job.id)
-    return DocumentUploadAccepted(
-        document=_doc_response(doc),
-        job_id=job.id,
-        duplicate=False,
-        message="PDF uploaded and queued for geometry parsing & hybrid indexing.",
+    return (
+        DocumentUploadAccepted(
+            document=_doc_response(doc),
+            job_id=job.id,
+            duplicate=False,
+            message="PDF uploaded and queued for geometry parsing & hybrid indexing.",
+        ),
+        status.HTTP_202_ACCEPTED,
     )
+
+
+@router.post(
+    "/v1/courses/{course_id}/documents",
+    response_model=DocumentUploadAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def upload_document(
+    course_id: str,
+    response: Response,
+    file: Annotated[UploadFile, File(...)],
+    db: DbSession,
+    _member: Annotated[CourseMembership, Depends(require_course_instructor)],
+    module_name: Annotated[str, Form(max_length=150)] = "General",
+) -> DocumentUploadAccepted:
+    data = await file.read()
+    accepted, http_status = await validate_and_queue_pdf(
+        course_id=course_id,
+        filename=file.filename or "upload.pdf",
+        data=data,
+        module_name=module_name,
+        db=db,
+    )
+    response.status_code = http_status
+    return accepted
 
 
 @router.get("/v1/courses/{course_id}/documents", response_model=list[DocumentItemResponse])

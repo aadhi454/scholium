@@ -34,6 +34,11 @@ def ensure_monorepo_paths() -> None:
 ensure_monorepo_paths()
 
 from scholium_api.adapters.llm import AIConfigurationError, get_ai_provider  # noqa: E402
+from scholium_api.adapters.n8n import (  # noqa: E402
+    build_pack_published_payload,
+    build_quiz_submitted_payload,
+    emit_n8n_event,
+)
 from scholium_api.adapters.storage import get_storage_adapter  # noqa: E402
 from scholium_api.auth.security import hash_password, verify_password  # noqa: E402
 from scholium_api.config import get_settings, reset_settings_cache  # noqa: E402
@@ -85,6 +90,10 @@ _MANAGED_SECRET_KEYS = {
     "REDIS_URL",
     "RETRIEVAL_MIN_SCORE",
     "ALLOW_EPHEMERAL_LOCAL",
+    "N8N_WEBHOOK_URL",
+    "N8N_WEBHOOK_SECRET",
+    "N8N_INGEST_TOKEN",
+    "MASTERY_ALERT_THRESHOLD_PCT",
 }
 
 
@@ -939,7 +948,30 @@ async def svc_resolve_conflict(
         await db.commit()
 
 
-async def svc_publish_pack(*, pack_id: str, user_id: str) -> int:
+def get_n8n_integration_status() -> dict[str, Any]:
+    bootstrap_secrets_into_env()
+    cfg = get_settings()
+    return {
+        "webhook_configured": bool(cfg.n8n_webhook_url),
+        "webhook_hmac_signing": bool(cfg.n8n_webhook_secret),
+        "inbound_token_configured": bool(cfg.n8n_ingest_token),
+        "mastery_alert_threshold_pct": cfg.mastery_alert_threshold_pct,
+    }
+
+
+async def svc_trigger_n8n_ping(
+    *, user_email: str, note: str, webhook_url_override: str | None = None
+) -> dict[str, Any]:
+    return await emit_n8n_event(
+        event_type="scholium.ping",
+        payload={"triggered_by": user_email, "note": note},
+        webhook_url_override=webhook_url_override or None,
+    )
+
+
+async def svc_publish_pack(
+    *, pack_id: str, user_id: str, webhook_url_override: str | None = None
+) -> int:
     factory = get_session_factory()
     async with factory() as db:
         pack = await db.scalar(
@@ -958,6 +990,19 @@ async def svc_publish_pack(*, pack_id: str, user_id: str) -> int:
         pack.published_by = user_id
         pack.version = pack.version + 1 if was_pub else max(1, pack.version)
         await db.commit()
+        await emit_n8n_event(
+            event_type="study_pack.published",
+            payload=build_pack_published_payload(
+                pack_id=pack.id,
+                course_id=pack.course_id,
+                module_name=pack.module_name,
+                title=pack.title,
+                version=pack.version,
+                published_by=user_id,
+                published_at=pack.published_at,
+            ),
+            webhook_url_override=webhook_url_override or None,
+        )
         return pack.version
 
 
@@ -992,7 +1037,11 @@ async def svc_get_or_start_attempt(
 
 
 async def svc_submit_attempt(
-    *, attempt_id: str, student_id: str, answers: dict[str, str]
+    *,
+    attempt_id: str,
+    student_id: str,
+    answers: dict[str, str],
+    webhook_url_override: str | None = None,
 ) -> dict[str, Any]:
     factory = get_session_factory()
     async with factory() as db:
@@ -1016,6 +1065,7 @@ async def svc_submit_attempt(
             existing_map = {a.question_id: a for a in att.answers}
             mcq_score = 0.0
             mcq_total = 0.0
+            weak_qs: list[dict[str, Any]] = []
             for q in questions:
                 resp_val = answers.get(q.id, "").strip()
                 is_corr: bool | None = None
@@ -1025,6 +1075,15 @@ async def svc_submit_attempt(
                     is_corr = resp_val.upper() == q.correct_answer.strip().upper()
                     pts = 1.0 if is_corr else 0.0
                     mcq_score += pts
+                    if not is_corr:
+                        weak_qs.append(
+                            {
+                                "question_id": q.id,
+                                "position": q.position,
+                                "prompt": q.prompt,
+                                "cited_chunk_ids": list(q.cited_chunk_ids or []),
+                            }
+                        )
                 if q.id in existing_map:
                     row = existing_map[q.id]
                     row.response_text = resp_val
@@ -1046,6 +1105,20 @@ async def svc_submit_attempt(
             att.submitted_at = datetime.now(UTC)
             await db.commit()
             await db.refresh(att)
+            cfg = get_settings()
+            await emit_n8n_event(
+                event_type="quiz.submitted",
+                payload=build_quiz_submitted_payload(
+                    attempt_id=att.id,
+                    pack_id=att.pack_id,
+                    student_id=att.student_id,
+                    score=mcq_score,
+                    max_score=mcq_total,
+                    threshold_pct=cfg.mastery_alert_threshold_pct,
+                    weak_questions=weak_qs,
+                ),
+                webhook_url_override=webhook_url_override or None,
+            )
             att = await db.scalar(
                 select(QuizAttempt)
                 .options(selectinload(QuizAttempt.answers))

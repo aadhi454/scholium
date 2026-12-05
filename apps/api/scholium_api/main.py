@@ -22,6 +22,7 @@ from scholium_api.db.session import get_engine, init_db
 from scholium_api.modules.assessments.router import router as assessments_router
 from scholium_api.modules.corpus.router import router as corpus_router
 from scholium_api.modules.courses.router import router as courses_router
+from scholium_api.modules.integrations.router import router as integrations_router
 from scholium_api.modules.jobs.router import router as jobs_router
 from scholium_api.modules.studio.router import router as studio_router
 
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     app.include_router(jobs_router)
     app.include_router(studio_router)
     app.include_router(assessments_router)
+    app.include_router(integrations_router)
 
     return app
 

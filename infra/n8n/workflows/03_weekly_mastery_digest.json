@@ -1,0 +1,83 @@
+{
+  "name": "Scholium 03 — Weekly Concept-Gap Mastery Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [1],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "mastery-cron-trigger",
+      "name": "Weekly Monday 08:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.SCHOLIUM_API_URL || 'http://api:8000') + '/v1/integrations/n8n/courses/' + ($env.SCHOLIUM_COURSE_ID || 'REPLACE_WITH_COURSE_ID') + '/mastery-digest' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Scholium-Automation-Token",
+              "value": "={{ $env.N8N_INGEST_TOKEN || 'replace-with-token' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "mastery-fetch-digest",
+      "name": "Fetch Page-Grounded Mastery Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst gaps = Array.isArray(d.flagged_gaps) ? d.flagged_gaps : [];\nconst lines = gaps.map(g =>\n  `- [${g.pack_title}] ${g.document_name} p.${g.page_number} (${g.section_title}): ${g.accuracy_pct}% accuracy across ${g.attempts_count} responses`\n);\nreturn [{\n  json: {\n    course: `${d.course_code} — ${d.course_title}`,\n    published_packs: d.published_pack_count,\n    submitted_attempts: d.submitted_attempts_count,\n    flagged_count: gaps.length,\n    digest_markdown: gaps.length > 0\n      ? `Weekly Remediation Digest for ${d.course_code}:\\n` + lines.join('\\n')\n      : `No textbook pages dropped below ${d.threshold_pct}% accuracy for ${d.course_code}.`\n  }\n}];"
+      },
+      "id": "mastery-format-digest",
+      "name": "Format Instructor Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300]
+    }
+  ],
+  "connections": {
+    "Weekly Monday 08:00 Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Page-Grounded Mastery Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Page-Grounded Mastery Digest": {
+      "main": [
+        [
+          {
+            "node": "Format Instructor Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "scholium-n8n-mastery-digest-v1"
+}

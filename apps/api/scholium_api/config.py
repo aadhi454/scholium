@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     retrieval_min_score: float = 0.25
     max_upload_mb: int = 50
 
+    # n8n Automation Integration
+    n8n_webhook_url: str | None = None
+    n8n_webhook_secret: SecretStr | None = None
+    n8n_ingest_token: SecretStr | None = None
+    mastery_alert_threshold_pct: float = 70.0
+
     @property
     def is_postgres(self) -> bool:
         return self.database_url.startswith("postgresql")
@@ -106,6 +112,9 @@ class Settings(BaseSettings):
         "google_api_key",
         "openai_api_key",
         "openai_base_url",
+        "n8n_webhook_url",
+        "n8n_webhook_secret",
+        "n8n_ingest_token",
         mode="before",
     )
     @classmethod
