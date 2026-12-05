@@ -7,12 +7,13 @@
 **Every concept proven. Every question anchored.**
 
 [![Live App](https://img.shields.io/badge/Streamlit_Cloud-Live_Demo-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://scholium-studio.streamlit.app/)
+[![n8n Workflows](https://img.shields.io/badge/n8n-Workflow_Automation-EA4B71?style=for-the-badge&logo=n8n&logoColor=white)](#n8n-workflow-automation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3730A3?style=for-the-badge)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](.python-version)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI_Async-009688?style=for-the-badge&logo=fastapi&logoColor=white)](apps/api)
 [![Next.js 14](https://img.shields.io/badge/Web-Next.js_14-111827?style=for-the-badge&logo=nextdotjs&logoColor=white)](apps/web)
 
-[Live Studio](https://scholium-studio.streamlit.app/) • [Features](#-core-capabilities) • [Architecture](#-system-architecture) • [Quick Start](#-quick-start) • [Cloud Deploy](#-streamlit-community-cloud) • [License](#-license)
+[Live Studio](https://scholium-studio.streamlit.app/) • [Features](#core-capabilities) • [Architecture](#system-architecture) • [n8n Automation](#n8n-workflow-automation) • [Quick Start](#quick-start) • [Cloud Deploy](#streamlit-community-cloud) • [License](#license)
 
 </div>
 
@@ -69,6 +70,14 @@ Most AI study generators act as black boxes: they summarize text without page pr
 
 - Strips answer keys and explanations cleanly from pre-submission quiz payloads so answers cannot be inspected client-side.
 - Grades submissions server-side, stores structured attempt diagnostics, supports retakes, and aggregates per-page / per-section mastery lowest-first for instructors.
+
+</details>
+
+<details>
+<summary><b>5. Bidirectional n8n Workflow Orchestration</b></summary>
+
+- Dispatches `HMAC-SHA256` signed webhooks (`X-Scholium-Signature`) on `study_pack.published`, `quiz.submitted` (`below_threshold` alerts with cited weak question chunks), and `scholium.ping`.
+- Exposes token-protected inbound endpoints (`X-Scholium-Automation-Token`) for automated external PDF ingestion and weekly concept-gap mastery digests, paired with 3 importable n8n workflow blueprints.
 
 </details>
 
@@ -142,13 +151,16 @@ Or use the included [`Makefile`](Makefile) shortcuts: `make api`, `make web`, `m
 </details>
 
 <details>
-<summary><b>Option C — Docker Compose Production Stack (Postgres + pgvector, Redis, MinIO)</b></summary>
+<summary><b>Option C — Docker Compose Production Stack (Postgres + pgvector, Redis, MinIO, n8n)</b></summary>
 
 ```bash
 export JWT_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export N8N_INGEST_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export GOOGLE_API_KEY="your-gemini-api-key"
 docker compose -f infra/docker-compose.yml up --build -d
 ```
+
+- Web UI: `http://localhost:3000` · FastAPI Docs: `http://localhost:8000/docs` · n8n Canvas: `http://localhost:5678`
 
 </details>
 
@@ -189,11 +201,11 @@ Scholium supports bidirectional **n8n** orchestration via signed webhooks and au
 - **Outbound Events (HMAC-SHA256 signed via `X-Scholium-Signature`):**
   - `study_pack.published` when an instructor publishes or republishes a study pack
   - `quiz.submitted` with `score_pct`, `below_threshold`, and cited weak question chunks
-  - `scholium.ping` triggered from Course Hub or `POST /v1/integrations/n8n/test-webhook`
+  - `scholium.ping` triggered from **Course Hub → n8n Workflow Automation & Webhooks** (supports `Session n8n Webhook URL Override` for instant n8n Cloud / tunnel testing) or `POST /v1/integrations/n8n/test-webhook`
 - **Inbound & Scheduled Endpoints (`X-Scholium-Automation-Token`):**
   - `POST /v1/integrations/n8n/ingest-pdf` — push external PDFs (e.g., Google Drive / Gmail) into course indexing
   - `GET /v1/integrations/n8n/courses/{course_id}/mastery-digest` — fetch weekly page-grounded concept gaps
-- **Importable Blueprints:** Ready-to-import workflows in [`infra/n8n/workflows/`](infra/n8n/workflows/01_scholium_event_router.json) plus an `n8n` container (`:5678`) in [`infra/docker-compose.yml`](infra/docker-compose.yml).
+- **Importable Blueprints:** Ready-to-import workflows in [`infra/n8n/workflows/`](infra/n8n/workflows/) (`01_scholium_event_router.json`, `02_external_pdf_to_scholium.json`, `03_weekly_mastery_digest.json`) plus an `n8n` container (`:5678`) in [`infra/docker-compose.yml`](infra/docker-compose.yml).
 
 ---
 
@@ -209,7 +221,7 @@ scholium/
 ├── streamlit_app.py         # Streamlit Community Cloud entrypoint
 ├── docs/                    # Architecture, security model, and deployment documentation
 ├── infra/                   # Dockerfiles, docker-compose.yml (incl. n8n), workflows/, .env.example
-├── tests/                   # End-to-end API, security, Streamlit Cloud AppTest, and worker geometry suites
+├── tests/                   # 15 pytest checks: API e2e, n8n webhooks, security/conflicts, Streamlit AppTest, worker PDF geometry
 ├── requirements.txt         # Streamlit Cloud root dependencies
 ├── Makefile                 # Local dev & verification shortcuts
 └── LICENSE                  # MIT License
