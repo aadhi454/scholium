@@ -1,79 +1,219 @@
-# Scholium — Source-Grounded Curriculum & Evidence Studio
+<div align="center">
 
-> **Every concept proven. Every question anchored.**
+# Scholium
 
-Scholium is an independent curriculum authoring, verification, and diagnostic assessment platform. Instructors upload course PDFs, synthesize structured study packs and quizzes grounded strictly in retrieved passages, verify every claim and question side-by-side against highlighted bounding boxes on the original PDF pages, resolve cross-source contradictions, publish to student cohorts, and inspect concept-level mastery mapped back to exact textbook pages.
+### *Source-Grounded Curriculum & Evidence Studio*
 
----
+**Every concept proven. Every question anchored.**
 
-## Core Architecture
+[![Live App](https://img.shields.io/badge/Streamlit_Cloud-Live_Demo-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://scholium-studio.streamlit.app/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3730A3?style=for-the-badge)](LICENSE)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](.python-version)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI_Async-009688?style=for-the-badge&logo=fastapi&logoColor=white)](apps/api)
+[![Next.js 14](https://img.shields.io/badge/Web-Next.js_14-111827?style=for-the-badge&logo=nextdotjs&logoColor=white)](apps/web)
 
-- **Frontend (`apps/web`):** Next.js 14 (App Router, TypeScript, Tailwind CSS) + `pdfjs-dist` canvas renderer with normalized `[x0, y0, x1, y1]` bounding-box highlight overlays, Split-Screen Evidence Studio, Student Focus Quiz Player, and Concept-Gap Analytics.
-- **API (`apps/api`):** Async FastAPI + Pydantic v2 + Argon2/JWT authentication + Course-scoped RBAC + Server-Sent Events (SSE) progress streaming.
-- **Workers (`apps/worker`):** PyMuPDF geometry/bounding-box extractor, page-bounded chunker, hybrid search (`pgvector` + `tsvector` RRF on PostgreSQL; NumPy cosine + BM25 RRF on SQLite), structured synthesis, parallel claim/question verification, distractor linting, and cross-source contradiction detection.
-- **Infrastructure (`infra/docker-compose.yml`):** PostgreSQL 16 (`pgvector`), Redis 7 (`arq` + Pub/Sub), and MinIO/S3 object storage—with zero-infra local adapters (`sqlite+aiosqlite`, in-process `asyncio`, HMAC-signed local object store) for rapid local dev and CI.
+[Live Studio](https://scholium-studio.streamlit.app/) • [Features](#-core-capabilities) • [Architecture](#-system-architecture) • [Quick Start](#-quick-start) • [Cloud Deploy](#-streamlit-community-cloud) • [License](#-license)
 
----
-
-## Local Development (Zero-Infra Mode)
-
-1. **Create environment file:**
-   ```bash
-   cp infra/env/.env.example .env
-   # Set GOOGLE_API_KEY (or OPENAI_API_KEY) in .env.
-   # For offline deterministic testing without an LLM key, set LLM_PROVIDER=local_extractive.
-   ```
-
-2. **Start FastAPI backend (`:8000`):**
-   ```bash
-   .venv/bin/python -m uvicorn scholium_api.main:app --reload --host 127.0.0.1 --port 8000
-   ```
-
-3. **Start Next.js frontend (`:3000`):**
-   ```bash
-   cd apps/web && npm run dev
-   ```
-
-4. **Run tests & lint:**
-   ```bash
-   .venv/bin/pytest -v
-   .venv/bin/ruff check apps scholium_cloud streamlit_app.py tests
-   cd apps/web && npm run typecheck && npm run build
-   ```
+</div>
 
 ---
 
-## Streamlit Community Cloud Deployment
+## Why Scholium?
 
-Scholium includes a Streamlit Community Cloud entrypoint (`streamlit_app.py` + `scholium_cloud/`) that reuses the async FastAPI/SQLAlchemy/PyMuPDF domain core without needing a separate frontend host.
+Most AI study generators act as black boxes: they summarize text without page provenance, invent plausible-sounding distractors, and quietly hide contradictions between lecture slides and textbook editions.
 
-- **Entrypoint:** `streamlit_app.py`
-- **Python version:** `.python-version` (`3.12`)
-- **Dependencies:** `requirements.txt`
-- **Theme & server config:** `.streamlit/config.toml`
-- **Secrets template:** `.streamlit/secrets.toml.example`
+**Scholium** treats every generated study section and quiz item as an auditable claim anchored to exact normalized PDF geometry `[x0, y0, x1, y1]`:
 
-### Required `st.secrets` in Production
-Configure these in **App settings -> Secrets** on Streamlit Community Cloud (do **not** commit `.streamlit/secrets.toml`):
+| Capability | Typical AI Quiz Generators | Scholium |
+| :--- | :--- | :--- |
+| **Source Provenance** | Unlinked summaries or vague page guesses | Normalized PDF bounding-box highlights per claim & question |
+| **Hallucination Control** | Single-pass LLM generation | Parallel claim/question auditor (`Verified` / `Weak` / `Unsupported`) |
+| **Distractor Quality** | Easily guessable options | Automated distractor linter & single-click item regeneration |
+| **Multi-PDF Conflicts** | Silent blending of conflicting facts | Contradiction Radar blocks cohort publish until resolved |
+| **Student Analytics** | Overall percentage only | Concept-gap accuracy mapped back to textbook pages & sections |
 
-- `DATABASE_URL` — Managed PostgreSQL with `pgvector` (Neon or Supabase)
-- `STORAGE_BACKEND = "s3"`, plus `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION` (Cloudflare R2, Supabase S3, or AWS S3)
-- `JWT_SECRET_KEY` — Strong random secret (`secrets.token_urlsafe(48)`)
-- `LLM_PROVIDER` (`gemini`, `openai`, or `local_extractive`) and `GOOGLE_API_KEY` / `OPENAI_API_KEY`
+---
 
-Run the Streamlit app locally:
-```bash
-.venv/bin/streamlit run streamlit_app.py
+## Core Capabilities
+
+<details open>
+<summary><b>1. Split-Screen Evidence Studio & Click-to-Page Proof</b></summary>
+
+- Side-by-side workspace pairing structured study sections (`summary`, `key_concept`, `comparison`, `definition`) and assessment items against the source PDF.
+- Clicking any citation pill renders the exact textbook page with highlighted bounding boxes—via `pdfjs-dist` canvas overlays in Next.js (`apps/web`) or high-DPI PyMuPDF overlays in Streamlit (`streamlit_app.py`).
+- Inline instructor editing promotes verified revisions to `edited_by_human` with full version tracking across `v1`, `v2+` republishes.
+
+</details>
+
+<details>
+<summary><b>2. Geometry-Aware Ingestion & Hybrid RRF Retrieval</b></summary>
+
+- Extracts layout blocks, section headings, page boundaries, and normalized coordinates `[x0, y0, x1, y1]` using PyMuPDF (`fitz`).
+- Hybrid retrieval combines semantic vector similarity + lexical keyword search via **Reciprocal Rank Fusion (RRF)**:
+  - **PostgreSQL + `pgvector`**: HNSW cosine index + GIN `tsvector` FTS.
+  - **Zero-Infra SQLite Mode**: NumPy cosine similarity + BM25 lexical scoring.
+
+</details>
+
+<details>
+<summary><b>3. Parallel Verification, Distractor Linting & Contradiction Radar</b></summary>
+
+- **Verification Badges**: Audits every generated note block and question answer key in parallel (`verified`, `weak`, `unsupported`, `edited_by_human`).
+- **Distractor Linter**: Flags weak multiple-choice options (e.g., *"all of the above"*, length outliers, verbatim clue leakage) before students see them.
+- **Contradiction Radar**: Compares claims across uploaded course PDFs and blocks publishing until instructors record a source-of-truth resolution.
+
+</details>
+
+<details>
+<summary><b>4. Closed-Loop Student Focus Player & Concept-Gap Mastery</b></summary>
+
+- Strips answer keys and explanations cleanly from pre-submission quiz payloads so answers cannot be inspected client-side.
+- Grades submissions server-side, stores structured attempt diagnostics, supports retakes, and aggregates per-page / per-section mastery lowest-first for instructors.
+
+</details>
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    PDF["Course PDFs"] --> ING["PyMuPDF Geometry Extractor<br/>& Page-Bounded Chunker"]
+    ING --> DB[("PostgreSQL + pgvector<br/>or SQLite Zero-Infra")]
+    ING --> OBJ[("S3 / R2 Object Store<br/>or Local HMAC Store")]
+    DB --> RRF["Hybrid Retrieval<br/>(Vector + FTS RRF)"]
+    RRF --> SYN["Structured Study Pack<br/>& Quiz Synthesizer"]
+    SYN --> VER["Parallel Verifier,<br/>Distractor Linter &<br/>Contradiction Radar"]
+    VER --> STU["Split-Screen Evidence Studio<br/>(Next.js or Streamlit Cloud)"]
+    STU --> PUB["Published Pack (v1+)"]
+    PUB --> QZ["Student Focus Quiz<br/>& Concept-Gap Analytics"]
 ```
 
+### Dual Deployment Topology
+1. **Standalone Web + API Stack (`apps/web` + `apps/api` + `apps/worker`):** Async FastAPI backend with Argon2/JWT authentication, course-scoped RBAC, SSE job progress streaming, ARQ/Redis or in-process workers, and Next.js 14 App Router UI.
+2. **Streamlit Community Cloud App (`streamlit_app.py` + `scholium_cloud/`):** Single-process adapter reusing Scholium's async SQLAlchemy domain services, hybrid retrieval, and PyMuPDF bbox renderer via `st.secrets` and a persistent background asyncio loop.
+
 ---
 
-## Production / Full Stack (Docker Compose)
+## Quick Start
+
+Choose the workflow that fits your environment:
+
+<details open>
+<summary><b>Option A — Run the Streamlit Studio Locally</b></summary>
+
+```bash
+# 1. Create and activate a Python 3.12 virtual environment
+python3.12 -m venv .venv
+source .venv/bin/activate
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Configure local secrets (optional: set LLM_PROVIDER=local_extractive for offline mode)
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml
+
+# 4. Launch Streamlit
+streamlit run streamlit_app.py
+```
+
+</details>
+
+<details>
+<summary><b>Option B — Full Next.js + FastAPI Stack (Zero-Infra Mode)</b></summary>
+
+```bash
+# 1. Copy environment template
+cp infra/env/.env.example .env
+# Add GOOGLE_API_KEY (or set LLM_PROVIDER=local_extractive for deterministic offline testing)
+
+# 2. Start FastAPI backend (:8000)
+.venv/bin/python -m uvicorn scholium_api.main:app --reload --host 127.0.0.1 --port 8000
+
+# 3. Start Next.js frontend (:3000) in a second terminal
+cd apps/web && npm install && npm run dev
+```
+
+Or use the included [`Makefile`](Makefile) shortcuts: `make api`, `make web`, `make worker`, `make test`, `make lint`.
+
+</details>
+
+<details>
+<summary><b>Option C — Docker Compose Production Stack (Postgres + pgvector, Redis, MinIO)</b></summary>
 
 ```bash
 export JWT_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
-export GOOGLE_API_KEY="your-key"
+export GOOGLE_API_KEY="your-gemini-api-key"
 docker compose -f infra/docker-compose.yml up --build -d
 ```
 
-See [`docs/architecture.md`](docs/architecture.md) and [`docs/security_model.md`](docs/security_model.md) for detailed design and security controls.
+</details>
+
+---
+
+## Streamlit Community Cloud
+
+The repository is pre-configured for **Streamlit Community Cloud**:
+
+| File | Role |
+| :--- | :--- |
+| [`streamlit_app.py`](streamlit_app.py) | Main Streamlit UI (Auth, Courses, Hub, Evidence Studio, Quiz, Analytics) |
+| [`scholium_cloud/runtime.py`](scholium_cloud/runtime.py) | `st.secrets` bridge, async event-loop bridge, DNS/placeholder diagnostics, domain services |
+| [`requirements.txt`](requirements.txt) | Cloud-compatible Python dependency list |
+| [`.python-version`](.python-version) | Pinned runtime (`3.12`) |
+| [`.streamlit/config.toml`](.streamlit/config.toml) | Editorial Warm Paper theme, XSRF protection, 50 MB upload cap |
+| [`.streamlit/secrets.toml.example`](.streamlit/secrets.toml.example) | Ready-to-copy Secrets template |
+
+<details>
+<summary><b>Production Secrets Reference (App Settings → Secrets)</b></summary>
+
+For permanent cloud persistence across container restarts, configure a managed **Neon** or **Supabase** PostgreSQL (`pgvector`) database and **Cloudflare R2** / **Supabase S3** bucket:
+
+- `DATABASE_URL` — `postgresql://` or `postgresql+asyncpg://` URL (auto-normalized for `asyncpg`, SSL, and Supabase PgBouncer poolers)
+- `STORAGE_BACKEND = "s3"` with `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`
+- `JWT_SECRET_KEY` — Strong random string (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`)
+- `LLM_PROVIDER` (`gemini`, `openai`, or `local_extractive`) and `GOOGLE_API_KEY` / `OPENAI_API_KEY`
+
+</details>
+
+---
+
+## Repository Layout
+
+```text
+scholium/
+├── apps/
+│   ├── api/                 # Async FastAPI service, Alembic migrations, Auth/RBAC, RRF retrieval, S3/LLM adapters
+│   ├── web/                 # Next.js 14 App Router Studio UI + pdfjs-dist bounding-box overlay viewer
+│   └── worker/              # PyMuPDF geometry extraction, chunking, synthesis, parallel verifier & linter
+├── scholium_cloud/          # Streamlit Cloud runtime bridge, secret bootstrap & service layer
+├── streamlit_app.py         # Streamlit Community Cloud entrypoint
+├── docs/                    # Architecture, security model, and deployment documentation
+├── infra/                   # Dockerfiles, docker-compose.yml, and .env.example
+├── tests/                   # End-to-end API, security, Streamlit Cloud AppTest, and worker geometry suites
+├── requirements.txt         # Streamlit Cloud root dependencies
+├── Makefile                 # Local dev & verification shortcuts
+└── LICENSE                  # MIT License
+```
+
+---
+
+## Verification & Quality Checks
+
+```bash
+# Python lint, formatting & test suite (API, worker geometry, security, Streamlit Cloud AppTest)
+.venv/bin/ruff format --check apps scholium_cloud streamlit_app.py tests
+.venv/bin/ruff check apps scholium_cloud streamlit_app.py tests
+.venv/bin/pytest -v
+
+# Next.js TypeScript check & production build
+cd apps/web && npm run typecheck && npm run build
+```
+
+See [`docs/architecture.md`](docs/architecture.md), [`docs/security_model.md`](docs/security_model.md), and [`docs/deployment.md`](docs/deployment.md) for detailed design and security notes.
+
+---
+
+## License
+
+Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for full terms.
