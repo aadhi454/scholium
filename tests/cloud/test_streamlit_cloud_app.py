@@ -10,8 +10,9 @@ from streamlit.testing.v1 import AppTest
 from scholium_api.config import reset_settings_cache
 from scholium_api.db.session import prepare_engine_url_and_args, reset_db_state
 from scholium_cloud.runtime import (
-    ensure_schema_initialized,
+    probe_database_connectivity,
     render_pdf_page_png,
+    reset_db_connections,
     run_async,
     svc_generate_study_pack,
     svc_upload_and_ingest_pdf,
@@ -26,6 +27,44 @@ def test_neon_supabase_ssl_url_normalization() -> None:
     assert "sslmode" not in clean_url
     assert "channel_binding" not in clean_url
     assert args == {"ssl": "require"}
+
+    pooler_url, pooler_args = prepare_engine_url_and_args(
+        "postgres://postgres.proj:secret@aws-0-us-east-1.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true"
+    )
+    assert pooler_url.startswith("postgresql+asyncpg://")
+    assert "pgbouncer" not in pooler_url
+    assert pooler_args == {"ssl": "require", "statement_cache_size": 0}
+
+
+def test_unresolvable_db_url_renders_gracefully_without_leaking_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+asyncpg://supersecretuser:supersecretpw@nonexistent.invalid.local:5432/scholium?sslmode=require",
+    )
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("S3_ACCESS_KEY", "test-access")
+    monkeypatch.setenv("S3_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("LLM_PROVIDER", "local_extractive")
+    monkeypatch.setenv("JWT_SECRET_KEY", "production-test-secret-0000000000000000000000")
+
+    reset_db_connections()
+    probe = probe_database_connectivity()
+    assert probe["ok"] is False
+    assert "supersecretpw" not in (probe["reason"] or "")
+    assert "supersecretuser" not in (probe["reason"] or "")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    at = AppTest.from_file(str(repo_root / "streamlit_app.py"), default_timeout=20)
+    at.run()
+    assert not at.exception
+    assert len(at.error) >= 1
+    assert "supersecretpw" not in at.error[0].value
+
+    run_async(reset_db_state())
+    reset_settings_cache()
 
 
 def test_pymupdf_bbox_png_rendering() -> None:
@@ -50,7 +89,7 @@ def test_streamlit_app_ui_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     reset_settings_cache()
     run_async(reset_db_state())
-    ensure_schema_initialized.clear()
+    reset_db_connections()
 
     repo_root = Path(__file__).resolve().parents[2]
     at = AppTest.from_file(str(repo_root / "streamlit_app.py"), default_timeout=20)

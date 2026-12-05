@@ -13,7 +13,9 @@ from scholium_cloud.runtime import (
     ensure_schema_initialized,
     fetch_pdf_bytes_cached,
     get_runtime_diagnostics,
+    probe_database_connectivity,
     render_pdf_page_png,
+    reset_db_connections,
     run_async,
     svc_create_course,
     svc_delete_document,
@@ -109,26 +111,51 @@ def _badge_html(status: str) -> str:
 
 
 def _render_cloud_diagnostics_banner() -> bool:
-    """Warn if running on Streamlit Cloud without external persistent DB/Storage/AI secrets."""
+    """Warn or block cleanly if Streamlit Cloud secrets are missing, placeholders, or unreachable."""
     diag = get_runtime_diagnostics()
+    if diag.get("config_error"):
+        st.error(diag["config_error"])
+        if st.button("Retry Connection", key="retry_cfg_btn"):
+            reset_db_connections()
+            st.rerun()
+        return False
+
     missing: list[str] = []
     if diag["is_cloud"] and not diag["ephemeral_allowed"]:
         if not diag["postgres_persistent"]:
-            missing.append("`DATABASE_URL` (external PostgreSQL + pgvector)")
+            missing.append("`DATABASE_URL` (live external PostgreSQL + pgvector)")
         if not diag["storage_persistent"]:
-            missing.append("`STORAGE_BACKEND='s3'` + S3/R2 credentials")
+            missing.append("`STORAGE_BACKEND='s3'` + live S3/R2 credentials")
     if not diag["ai_configured"]:
         missing.append(f"`{diag['llm_provider'].upper()}` API key")
+
+    if diag.get("placeholders_detected"):
+        st.warning(
+            "**Template Placeholders Detected in Secrets:** Replace `"
+            + "`, `".join(diag["placeholders_detected"])
+            + "` in Streamlit **Manage app → Settings → Secrets** with real credentials."
+        )
 
     if missing:
         st.warning(
             "**Configuration Required for Cloud Persistence & AI:** Add "
             + ", ".join(missing)
-            + " in Streamlit **App Settings → Secrets** (see `.streamlit/secrets.toml.example`)."
+            + " in Streamlit **Manage app → Settings → Secrets** (see `.streamlit/secrets.toml.example`)."
         )
-        return not (
-            diag["is_cloud"] and not diag["postgres_persistent"] and not diag["ephemeral_allowed"]
+        if diag["is_cloud"] and not diag["postgres_persistent"] and not diag["ephemeral_allowed"]:
+            return False
+
+    db_probe = probe_database_connectivity()
+    if not db_probe["ok"]:
+        st.error(f"**Database Connection Blocked:** {db_probe['reason']}")
+        st.info(
+            "After updating `DATABASE_URL` in **Manage app → Settings → Secrets**, click **Retry Connection** below."
         )
+        if st.button("Retry Connection", key="retry_dns_btn", type="primary"):
+            reset_db_connections()
+            st.rerun()
+        return False
+
     return True
 
 
@@ -833,7 +860,18 @@ can_boot = _render_cloud_diagnostics_banner()
 if not can_boot:
     st.stop()
 
-ensure_schema_initialized()
+try:
+    ensure_schema_initialized()
+except Exception as exc:
+    st.error(
+        f"**Database Initialization Failed (`{type(exc).__name__}`):** Unable to connect to PostgreSQL "
+        "or initialize `pgvector` tables. Verify `DATABASE_URL`, ensure `pgvector` is supported, and "
+        "use an IPv4 host (such as Neon or Supabase Pooler) in **Manage app → Settings → Secrets**."
+    )
+    if st.button("Retry Connection", key="retry_init_btn", type="primary"):
+        reset_db_connections()
+        st.rerun()
+    st.stop()
 
 if not st.session_state["user"]:
     _view_auth()

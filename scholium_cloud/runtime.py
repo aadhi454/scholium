@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
 import secrets
+import socket
 import sys
 import threading
 from collections.abc import Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import pymupdf
 import streamlit as st
@@ -48,7 +51,7 @@ from scholium_api.db.models import (  # noqa: E402
     StudyPack,
     User,
 )
-from scholium_api.db.session import get_session_factory, init_db  # noqa: E402
+from scholium_api.db.session import get_session_factory, init_db, reset_db_state  # noqa: E402
 from scholium_api.modules.corpus.retrieval import hybrid_retrieve  # noqa: E402
 from scholium_worker.pipelines.chunker import chunk_pdf_with_geometry  # noqa: E402
 from scholium_worker.pipelines.pdf_geometry import extract_pdf_with_geometry  # noqa: E402
@@ -138,11 +141,45 @@ def run_async[T](coro: Coroutine[Any, Any, T]) -> T:
     return get_async_bridge().run(coro)
 
 
+_PLACEHOLDER_MARKERS = (
+    "your-neon-or-supabase-host",
+    "ep-example.",
+    "<account>",
+    "your-gemini-api-key",
+    "your-openai-api-key",
+    "your-s3-access-key",
+    "your-s3-secret-key",
+    "replace-with-48-byte",
+    "dev-only-change",
+)
+
+
+def _looks_like_placeholder(value: str | None) -> bool:
+    if not value:
+        return False
+    lowered = value.strip().lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
+
 @st.cache_resource
-def ensure_schema_initialized() -> bool:
-    bootstrap_secrets_into_env()
+def _init_schema_for_fingerprint(_db_fingerprint: str) -> bool:
     run_async(init_db())
     return True
+
+
+def ensure_schema_initialized() -> bool:
+    bootstrap_secrets_into_env()
+    cfg = get_settings()
+    fingerprint = hashlib.sha256(cfg.database_url.encode("utf-8")).hexdigest()
+    return _init_schema_for_fingerprint(fingerprint)
+
+
+def reset_db_connections() -> None:
+    """Clear cached settings/engines and cached schema init so updated secrets take effect."""
+    _init_schema_for_fingerprint.clear()
+    with contextlib.suppress(Exception):
+        run_async(reset_db_state())
+    reset_settings_cache()
 
 
 def is_streamlit_cloud_runtime() -> bool:
@@ -153,17 +190,118 @@ def is_streamlit_cloud_runtime() -> bool:
     )
 
 
+def probe_database_connectivity() -> dict[str, Any]:
+    """Safely check DATABASE_URL placeholder status and DNS resolution without exposing secrets."""
+    bootstrap_secrets_into_env()
+    is_cloud = is_streamlit_cloud_runtime()
+    try:
+        cfg = get_settings()
+    except Exception as exc:
+        return {
+            "ok": False,
+            "hostname": None,
+            "reason": f"Invalid runtime configuration ({type(exc).__name__}). Verify `DATABASE_URL`, `STORAGE_BACKEND`, and `JWT_SECRET_KEY` in App Settings -> Secrets.",
+        }
+
+    if not cfg.is_postgres:
+        return {"ok": True, "hostname": "sqlite-local", "reason": None}
+
+    if _looks_like_placeholder(cfg.database_url):
+        return {
+            "ok": False,
+            "hostname": None,
+            "reason": "`DATABASE_URL` still uses a template placeholder host. Replace it with your live Neon or Supabase PostgreSQL connection string.",
+        }
+
+    parsed = urlparse(cfg.database_url)
+    host = parsed.hostname or ""
+    port = parsed.port or 5432
+    if not host:
+        return {
+            "ok": False,
+            "hostname": None,
+            "reason": "`DATABASE_URL` is missing a database hostname.",
+        }
+
+    if is_cloud and host.startswith("db.") and host.endswith(".supabase.co"):
+        try:
+            socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return {
+                "ok": False,
+                "hostname": host,
+                "reason": (
+                    f"Supabase direct host `{host}` is IPv6-only and unreachable from Streamlit Community Cloud's IPv4 runtime. "
+                    "In Supabase Dashboard -> Connect, copy the **Session Pooler** (or Transaction Pooler) IPv4 URL "
+                    "(`aws-0-<region>.pooler.supabase.com`) and update `DATABASE_URL` in App Settings -> Secrets."
+                ),
+            }
+
+    try:
+        socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return {
+            "ok": False,
+            "hostname": host,
+            "reason": (
+                f"DNS resolution failed for database host `{host}` (`socket.gaierror`). "
+                "Verify the host in `DATABASE_URL` in App Settings -> Secrets (and if using Supabase, use the IPv4 Pooler host)."
+            ),
+        }
+
+    return {"ok": True, "hostname": host, "reason": None}
+
+
 def get_runtime_diagnostics() -> dict[str, Any]:
     bootstrap_secrets_into_env()
-    cfg = get_settings()
     is_cloud = is_streamlit_cloud_runtime()
+    try:
+        cfg = get_settings()
+    except Exception as exc:
+        return {
+            "is_cloud": is_cloud,
+            "config_error": f"Configuration validation error ({type(exc).__name__}). Check App Settings -> Secrets.",
+            "postgres_persistent": False,
+            "storage_persistent": False,
+            "llm_provider": os.environ.get("LLM_PROVIDER", "gemini"),
+            "ai_configured": False,
+            "ephemeral_allowed": os.environ.get("ALLOW_EPHEMERAL_LOCAL", "").lower() == "true",
+            "placeholders_detected": [],
+        }
+
+    placeholders: list[str] = []
+    if _looks_like_placeholder(cfg.database_url):
+        placeholders.append("DATABASE_URL")
+    if (
+        _looks_like_placeholder(cfg.s3_endpoint_url)
+        or _looks_like_placeholder(cfg.s3_access_key)
+        or (cfg.s3_secret_key and _looks_like_placeholder(cfg.s3_secret_key.get_secret_value()))
+    ):
+        placeholders.append("S3 credentials")
+    if _looks_like_placeholder(cfg.jwt_secret_key.get_secret_value()):
+        placeholders.append("JWT_SECRET_KEY")
+    ai_key = (
+        cfg.google_api_key.get_secret_value()
+        if cfg.llm_provider == "gemini" and cfg.google_api_key
+        else (
+            cfg.openai_api_key.get_secret_value()
+            if cfg.llm_provider == "openai" and cfg.openai_api_key
+            else None
+        )
+    )
+    if _looks_like_placeholder(ai_key):
+        placeholders.append(f"{cfg.llm_provider.upper()} API key")
+
     return {
         "is_cloud": is_cloud,
-        "postgres_persistent": cfg.is_postgres,
-        "storage_persistent": cfg.storage_backend == "s3",
+        "config_error": None,
+        "postgres_persistent": cfg.is_postgres and not _looks_like_placeholder(cfg.database_url),
+        "storage_persistent": cfg.storage_backend == "s3" and "S3 credentials" not in placeholders,
         "llm_provider": cfg.llm_provider,
-        "ai_configured": cfg.ai_configured,
+        "ai_configured": cfg.ai_configured
+        and f"{cfg.llm_provider.upper()} API key" not in placeholders,
         "ephemeral_allowed": os.environ.get("ALLOW_EPHEMERAL_LOCAL", "").lower() == "true",
+        "placeholders_detected": placeholders,
     }
 
 

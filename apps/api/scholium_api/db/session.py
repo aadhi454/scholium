@@ -21,18 +21,39 @@ _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def prepare_engine_url_and_args(raw_url: str) -> tuple[str, dict[str, object]]:
-    """Normalize PostgreSQL URLs (Neon/Supabase sslmode) for asyncpg compatibility."""
-    if raw_url.startswith("sqlite"):
-        return raw_url, {"check_same_thread": False}
+    """Normalize PostgreSQL URLs (Neon/Supabase sslmode & pooler flags) for asyncpg compatibility."""
+    trimmed = raw_url.strip()
+    if trimmed.startswith("sqlite"):
+        return trimmed, {"check_same_thread": False}
 
-    parsed = urlparse(raw_url)
+    if trimmed.startswith("postgres://"):
+        trimmed = "postgresql+asyncpg://" + trimmed.removeprefix("postgres://")
+    elif trimmed.startswith("postgresql://"):
+        trimmed = "postgresql+asyncpg://" + trimmed.removeprefix("postgresql://")
+
+    parsed = urlparse(trimmed)
     query = parse_qs(parsed.query)
     connect_args: dict[str, object] = {}
 
     sslmode = (query.pop("sslmode", [None])[0] or "").lower()
-    query.pop("channel_binding", None)
-    if sslmode in {"require", "verify-ca", "verify-full"}:
+    ssl_flag = (query.pop("ssl", [None])[0] or "").lower()
+    pgbouncer_flag = (query.pop("pgbouncer", [None])[0] or "").lower()
+    # Strip libpq/pooler query params that asyncpg.connect() does not accept as URL kwargs
+    for unsupported_param in ("channel_binding", "supa", "pool_mode", "options"):
+        query.pop(unsupported_param, None)
+
+    host = (parsed.hostname or "").lower()
+    is_managed_pg = host.endswith(".neon.tech") or "supabase.com" in host or "supabase.co" in host
+
+    if (
+        sslmode in {"require", "verify-ca", "verify-full"}
+        or ssl_flag in {"true", "1", "require"}
+        or (is_managed_pg and sslmode != "disable")
+    ):
         connect_args["ssl"] = "require"
+
+    if pgbouncer_flag in {"true", "1"} or parsed.port == 6543 or "pooler.supabase.com" in host:
+        connect_args["statement_cache_size"] = 0
 
     clean_query = urlencode({k: v[0] for k, v in query.items() if v})
     clean_url = urlunparse(parsed._replace(query=clean_query))
